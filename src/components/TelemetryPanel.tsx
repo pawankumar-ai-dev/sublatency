@@ -1,23 +1,41 @@
-import { NETWORK_MODES, type NetworkMode } from '../data/sublatency';
+import type { EdgeInferenceResult } from '../engine/edgeRuntime';
+import type { NetworkExecutionDecision } from '../engine/networkMonitor';
 
 interface TelemetryPanelProps {
-  mode: NetworkMode;
+  decision: NetworkExecutionDecision;
   lastExecutionCount: number;
   lastExecutedPayload: string;
+  lastInference: EdgeInferenceResult | null;
 }
 
 export function TelemetryPanel({
-  mode,
+  decision,
   lastExecutionCount,
   lastExecutedPayload,
+  lastInference,
 }: TelemetryPanelProps) {
-  const config = NETWORK_MODES[mode];
+  const engineLabel =
+    decision.effectiveExecutionMode === 'LOCAL_EDGE'
+      ? 'Local Browser Edge Engine'
+      : decision.cloudEndpointConfigured
+        ? 'Cloud Mode'
+        : 'Cloud Mode (Local Fallback)';
+
+  const latencyValue =
+    lastInference !== null ? `${lastInference.executionTimeMs} ms` : 'Awaiting run';
+
+  const intentValue =
+    lastInference !== null
+      ? `${lastInference.intent} (${lastInference.confidence})`
+      : 'Awaiting run';
+
+  const actionValue = lastInference !== null ? lastInference.action : 'IDLE';
 
   const rows = [
-    { label: 'Route', value: config.route, mono: false },
-    { label: 'Illustrative latency', value: config.latencyDisplay, mono: true },
-    { label: 'Status', value: config.status, mono: true },
-    { label: 'Execution', value: config.executionLabel, mono: false },
+    { label: 'Engine', value: engineLabel, mono: false },
+    { label: 'Measured execution', value: latencyValue, mono: true },
+    { label: 'Detected intent', value: intentValue, mono: true },
+    { label: 'Action', value: actionValue, mono: true },
   ];
 
   return (
@@ -25,7 +43,7 @@ export function TelemetryPanel({
       <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#E5E7EB]">
         <h3 className="text-sm font-semibold text-[#0A0A0A]">Live Telemetry</h3>
         <span className="font-mono text-[11px] text-[#71717A] tabular-nums">
-          Simulated runs: {lastExecutionCount}
+          Executions: {lastExecutionCount}
         </span>
       </div>
 
@@ -35,7 +53,7 @@ export function TelemetryPanel({
             <dt className="text-[11px] text-[#71717A]">{row.label}</dt>
             <dd
               className={`mt-1 text-sm font-medium text-[#0A0A0A] truncate ${
-                row.mono ? 'font-mono tabular-nums' : ''
+                row.mono ? 'font-mono tabular-nums text-xs sm:text-[13px]' : ''
               }`}
               title={row.value}
             >
@@ -45,11 +63,18 @@ export function TelemetryPanel({
         ))}
       </dl>
 
-      <div className="pt-1 text-xs text-[#52525B] flex items-center justify-between gap-3">
-        <span className="text-[#71717A] shrink-0">Active payload:</span>
-        <span className="font-mono text-[#0A0A0A] truncate">
-          {lastExecutedPayload || 'Awaiting simulation'}
-        </span>
+      <div className="space-y-1.5 pt-1 text-xs text-[#52525B]">
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-[#71717A] shrink-0">Active payload:</span>
+          <span className="font-mono text-[#0A0A0A] truncate">
+            {lastExecutedPayload || 'Awaiting execution'}
+          </span>
+        </div>
+        {lastInference?.insight && (
+          <p className="text-[11px] leading-relaxed text-[#52525B] pt-1 border-t border-[#E5E7EB]">
+            {lastInference.insight}
+          </p>
+        )}
       </div>
     </div>
   );

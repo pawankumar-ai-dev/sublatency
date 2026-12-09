@@ -1,36 +1,52 @@
-import { Loader2, RotateCcw } from 'lucide-react';
-import type { NetworkMode } from '../data/sublatency';
+import { Loader2, RefreshCw, RotateCcw } from 'lucide-react';
+import {
+  formatQueuePayload,
+  type OfflineQueueEvent,
+  type ReconciliationProgress,
+} from '../engine/offlineQueue';
+import type { NetworkExecutionDecision } from '../engine/networkMonitor';
 
-export type SyncStatus = 'idle' | 'queued' | 'syncing' | 'synced';
-
-export interface QueuedEvent {
-  id: string;
-  payload: string;
-  modality: string;
-  timestamp: string;
-}
+export type SyncStatus = 'idle' | 'pending' | 'syncing' | 'reconciled' | 'failed';
 
 interface OfflineSyncQueueProps {
-  mode: NetworkMode;
+  decision: NetworkExecutionDecision;
   syncStatus: SyncStatus;
-  pendingQueue: QueuedEvent[];
-  syncedCount: number;
+  syncMessage: string;
+  syncProgress: ReconciliationProgress | null;
+  queueEvents: OfflineQueueEvent[];
+  onRetrySync: () => void;
   onReset: () => void;
 }
 
 export function OfflineSyncQueue({
-  mode,
+  decision,
   syncStatus,
-  pendingQueue,
-  syncedCount,
+  syncMessage,
+  syncProgress,
+  queueEvents,
+  onRetrySync,
   onReset,
 }: OfflineSyncQueueProps) {
+  const pendingEvents = queueEvents.filter(
+    (e) => e.status === 'pending' || e.status === 'syncing' || e.status === 'failed',
+  );
+  const reconciledEvents = queueEvents.filter((e) => e.status === 'reconciled');
+
   const statusLabels: Record<SyncStatus, string> = {
     idle: 'Standing by',
-    queued: 'Buffered locally (offline)',
-    syncing: 'Synchronizing to cloud...',
-    synced: 'Reconciled with cloud',
+    pending: 'Pending in LocalStorage',
+    syncing: syncProgress
+      ? `Syncing (${syncProgress.completed}/${syncProgress.total})...`
+      : 'Synchronizing...',
+    reconciled: 'Reconciled with cloud',
+    failed: 'Delivery failed (retained for retry)',
   };
+
+  const canAttemptSync =
+    decision.browserOnline &&
+    !decision.manualOfflineMode &&
+    pendingEvents.length > 0 &&
+    syncStatus !== 'syncing';
 
   return (
     <div className="bg-[#F9FAFB] border border-[#E5E7EB] rounded-xl p-4 sm:p-5 space-y-4">
@@ -45,61 +61,92 @@ export function OfflineSyncQueue({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={onReset}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#52525B] bg-white border border-[#E5E7EB] rounded-md hover:text-[#0A0A0A] hover:border-[#D4D4D8] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0A0A0A]"
-        >
-          <RotateCcw className="w-3 h-3" />
-          <span>Reset</span>
-        </button>
+        <div className="flex items-center gap-2">
+          {canAttemptSync && (
+            <button
+              type="button"
+              onClick={onRetrySync}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#0A0A0A] bg-white border border-[#E5E7EB] rounded-md hover:border-[#0A0A0A] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0A0A0A]"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>Reconcile</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onReset}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#52525B] bg-white border border-[#E5E7EB] rounded-md hover:text-[#0A0A0A] hover:border-[#D4D4D8] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0A0A0A]"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>Reset</span>
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-2 gap-3">
         <div className="bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2.5">
           <div className="text-[11px] text-[#71717A]">Pending queue</div>
           <div className="mt-1 font-mono text-xl font-semibold text-[#0A0A0A] tabular-nums">
-            {pendingQueue.length}
+            {pendingEvents.length}
           </div>
         </div>
 
         <div className="bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2.5">
-          <div className="text-[11px] text-[#71717A]">Synchronized events</div>
+          <div className="text-[11px] text-[#71717A]">Reconciled events</div>
           <div className="mt-1 font-mono text-xl font-semibold text-[#0A0A0A] tabular-nums">
-            {syncedCount}
+            {reconciledEvents.length}
           </div>
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <span className="text-[#71717A]">Sync state:</span>
-        <span className="font-mono text-[#0A0A0A]">{statusLabels[syncStatus]}</span>
+      <div className="space-y-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-[#71717A]">Sync state:</span>
+          <span className="font-mono text-[#0A0A0A]">{statusLabels[syncStatus]}</span>
+        </div>
+        {syncMessage && (
+          <p className="text-[11px] text-[#52525B] leading-snug">{syncMessage}</p>
+        )}
       </div>
 
-      {pendingQueue.length > 0 ? (
+      {queueEvents.length > 0 ? (
         <div className="space-y-1.5 pt-1">
           <div className="text-[11px] font-medium text-[#52525B]">
-            Buffered events waiting for connectivity
+            Persisted in localStorage (sublatency_offline_queue)
           </div>
-          <ul className="space-y-1.5 max-h-28 overflow-y-auto pr-1">
-            {pendingQueue.map((item) => (
+          <ul className="space-y-1.5 max-h-32 overflow-y-auto pr-1">
+            {queueEvents.map((item) => (
               <li
                 key={item.id}
                 className="flex items-center justify-between gap-2 bg-white border border-[#E5E7EB] rounded-md px-2.5 py-1.5 text-xs"
               >
-                <span className="truncate text-[#0A0A0A]">{item.payload}</span>
-                <span className="font-mono text-[10px] text-[#71717A] shrink-0">
-                  {item.timestamp}
-                </span>
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-mono text-[10px] uppercase px-1.5 py-0.5 rounded bg-[#FAFAFA] border border-[#E5E7EB] text-[#0A0A0A] shrink-0">
+                    {item.type}
+                  </span>
+                  <span className="truncate text-[#0A0A0A]">
+                    {formatQueuePayload(item.payload)}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="font-mono text-[10px] text-[#52525B]">
+                    {item.status}
+                    {item.retryCount > 0 ? ` (r${item.retryCount})` : ''}
+                  </span>
+                  <span className="font-mono text-[10px] text-[#71717A]">
+                    {item.createdAt.slice(11, 19)}
+                  </span>
+                </div>
               </li>
             ))}
           </ul>
         </div>
       ) : (
         <p className="text-xs text-[#71717A]">
-          {mode === 'offline'
-            ? 'Run a simulation in Offline Mode to buffer local events in the sync queue.'
-            : 'Switch to Offline Mode, queue local runs, then return to Cloud Mode to observe simulated reconciliation.'}
+          {decision.effectiveExecutionMode === 'LOCAL_EDGE'
+            ? 'Run an inference in Offline Mode or while disconnected to persist events in sublatency_offline_queue.'
+            : 'Switch to Offline Mode or disconnect your browser network to test persistent local event queuing.'}
         </p>
       )}
     </div>

@@ -1,90 +1,200 @@
-import { useEffect, useRef, useState } from 'react';
-import { NETWORK_MODES, SAMPLE_INPUTS, type NetworkMode, type SampleInputItem } from '../data/sublatency';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SAMPLE_INPUTS, type NetworkMode, type SampleInputItem } from '../data/sublatency';
+import {
+  runLocalInference,
+  type EdgeInferenceResult,
+  type EdgeInputType,
+} from '../engine/edgeRuntime';
+import {
+  checkCloudAvailability,
+  getBrowserOnlineStatus,
+  resolveExecutionDecision,
+  subscribeToBrowserNetwork,
+} from '../engine/networkMonitor';
+import {
+  clearOfflineQueue,
+  enqueueOfflineEvent,
+  formatQueuePayload,
+  getConfiguredSyncEndpoint,
+  loadOfflineQueue,
+  reconcileOfflineQueue,
+  type OfflineQueueEvent,
+  type ReconciliationProgress,
+} from '../engine/offlineQueue';
 import { NetworkSelector } from './NetworkSelector';
 import { SampleInputChips } from './SampleInputChips';
 import { TelemetryPanel } from './TelemetryPanel';
-import { OfflineSyncQueue, type QueuedEvent, type SyncStatus } from './OfflineSyncQueue';
+import { OfflineSyncQueue, type SyncStatus } from './OfflineSyncQueue';
 import { JsonPreview } from './JsonPreview';
 
+function deriveSyncStatus(events: OfflineQueueEvent[], isSyncing: boolean): SyncStatus {
+  if (isSyncing) return 'syncing';
+  if (events.length === 0) return 'idle';
+  if (events.some((e) => e.status === 'failed')) return 'failed';
+  if (events.some((e) => e.status === 'pending' || e.status === 'syncing')) return 'pending';
+  if (events.some((e) => e.status === 'reconciled')) return 'reconciled';
+  return 'idle';
+}
+
 export function LiveEdgeSimulator() {
-  const [mode, setMode] = useState<NetworkMode>('offline');
+  const initialEvents = useMemo(() => loadOfflineQueue(), []);
+  const latestRestored =
+    initialEvents.length > 0 ? initialEvents[initialEvents.length - 1] : null;
+
+  const [browserOnline, setBrowserOnline] = useState<boolean>(() => getBrowserOnlineStatus());
+  const [manualOfflineMode, setManualOfflineMode] = useState<boolean>(false);
+
   const [selectedSampleId, setSelectedSampleId] = useState<string | null>(SAMPLE_INPUTS[0].id);
-  const [inputValue, setInputValue] = useState<string>(SAMPLE_INPUTS[0].prompt);
-  const [lastExecutedPayload, setLastExecutedPayload] = useState<string>(SAMPLE_INPUTS[0].prompt);
-  const [lastModality, setLastModality] = useState<string>(SAMPLE_INPUTS[0].modality);
-  const [runCount, setRunCount] = useState<number>(1);
+  const [inputType, setInputType] = useState<EdgeInputType>('text');
+  const [inputValue, setInputValue] = useState<string>(
+    latestRestored ? formatQueuePayload(latestRestored.payload) : SAMPLE_INPUTS[0].prompt,
+  );
+  const [lastExecutedPayload, setLastExecutedPayload] = useState<string>(
+    latestRestored ? formatQueuePayload(latestRestored.payload) : '',
+  );
+  const [lastInference, setLastInference] = useState<EdgeInferenceResult | null>(
+    latestRestored?.inference ?? null,
+  );
+  const [runCount, setRunCount] = useState<number>(initialEvents.length);
   const [isRunning, setIsRunning] = useState<boolean>(false);
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
 
-  const [pendingQueue, setPendingQueue] = useState<QueuedEvent[]>([
-    {
-      id: 'initial-offline-event',
-      payload: SAMPLE_INPUTS[0].prompt,
-      modality: SAMPLE_INPUTS[0].modality,
-      timestamp: '00:00:01',
-    },
-  ]);
-  const [syncedCount, setSyncedCount] = useState<number>(0);
-  const [syncStatus, setSyncStatus] = useState<SyncStatus>('queued');
+  const [queueEvents, setQueueEvents] = useState<OfflineQueueEvent[]>(initialEvents);
+  const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [syncProgress, setSyncProgress] = useState<ReconciliationProgress | null>(null);
+  const [syncMessage, setSyncMessage] = useState<string>(() => {
+    const pendingCount = initialEvents.filter(
+      (e) => e.status === 'pending' || e.status === 'failed',
+    ).length;
+    if (pendingCount > 0) {
+      return `Restored ${pendingCount} pending event(s) from sublatency_offline_queue.`;
+    }
+    return 'No queued offline events.';
+  });
 
-  const syncTimerRef = useRef<number | null>(null);
-  const runTimerRef = useRef<number | null>(null);
+  const browserOnlineRef = useRef<boolean>(browserOnline);
+  const manualOfflineRef = useRef<boolean>(manualOfflineMode);
+  const isMountedRef = useRef<boolean>(true);
+  const reconcilingRef = useRef<boolean>(false);
 
   useEffect(() => {
-    return () => {
-      if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
-      if (runTimerRef.current) window.clearTimeout(runTimerRef.current);
-    };
+    browserOnlineRef.current = browserOnline;
+  }, [browserOnline]);
+
+  useEffect(() => {
+    manualOfflineRef.current = manualOfflineMode;
+  }, [manualOfflineMode]);
+
+  const runReconciliation = useCallback(async () => {
+    if (reconcilingRef.current) return;
+    const current = loadOfflineQueue();
+    const hasPending = current.some((e) => e.status === 'pending' || e.status === 'failed');
+    if (!hasPending) return;
+
+    reconcilingRef.current = true;
+    setIsSyncing(true);
+
+    try {
+      const summary = await reconcileOfflineQueue({
+        isBrowserOnline: () => getBrowserOnlineStatus() && browserOnlineRef.current,
+        isCloudModeEnabled: () => !manualOfflineRef.current,
+        onUpdate: (updatedEvents, progress) => {
+          if (!isMountedRef.current) return;
+          setQueueEvents(updatedEvents);
+          setSyncProgress(progress);
+        },
+      });
+
+      if (!isMountedRef.current) return;
+      setQueueEvents(summary.events);
+      setSyncMessage(summary.message);
+      setSyncProgress(null);
+    } finally {
+      reconcilingRef.current = false;
+      if (isMountedRef.current) {
+        setIsSyncing(false);
+      }
+    }
   }, []);
 
-  const inferModality = (text: string, sampleId: string | null): string => {
-    if (sampleId) {
-      const found = SAMPLE_INPUTS.find((s) => s.id === sampleId);
-      if (found && found.prompt === text) return found.modality;
-    }
-    const lower = text.toLowerCase();
-    if (lower.includes('camera') || lower.includes('leaf') || lower.includes('crop') || lower.includes('image')) {
-      return 'vision';
-    }
-    if (lower.includes('obstacle') || lower.includes('stop') || lower.includes('1.2m') || lower.includes('telemetry')) {
-      return 'robotics';
-    }
-    return 'voice';
-  };
+  useEffect(() => {
+    isMountedRef.current = true;
 
-  const formatTime = () => {
-    const now = new Date();
-    return now.toTimeString().slice(0, 8);
-  };
+    const initialOnline = getBrowserOnlineStatus();
+    setBrowserOnline(initialOnline);
+    browserOnlineRef.current = initialOnline;
+
+    const unsubscribe = subscribeToBrowserNetwork((online) => {
+      if (!isMountedRef.current) return;
+      browserOnlineRef.current = online;
+      setBrowserOnline(online);
+
+      if (!online) {
+        setRuntimeError(
+          'Browser disconnected — execution automatically switched to Local Browser Edge Engine.',
+        );
+        const pending = loadOfflineQueue().filter(
+          (e) => e.status === 'pending' || e.status === 'failed',
+        ).length;
+        if (pending > 0) {
+          setSyncMessage(
+            `Network offline — ${pending} pending event(s) safely persisted in LocalStorage.`,
+          );
+        }
+      } else {
+        setRuntimeError(null);
+        if (!manualOfflineRef.current) {
+          void runReconciliation();
+        }
+      }
+    });
+
+    return () => {
+      isMountedRef.current = false;
+      unsubscribe();
+    };
+  }, [runReconciliation]);
+
+  const decision = useMemo(
+    () => resolveExecutionDecision(browserOnline, manualOfflineMode),
+    [browserOnline, manualOfflineMode],
+  );
 
   const handleSelectMode = (nextMode: NetworkMode) => {
-    if (nextMode === mode) return;
-    setMode(nextMode);
+    const nextManualOffline = nextMode === 'offline';
+    setManualOfflineMode(nextManualOffline);
+    manualOfflineRef.current = nextManualOffline;
 
-    if (syncTimerRef.current) {
-      window.clearTimeout(syncTimerRef.current);
-      syncTimerRef.current = null;
-    }
-
-    if (nextMode === 'cloud' && pendingQueue.length > 0) {
-      const itemsToSync = pendingQueue.length;
-      setSyncStatus('syncing');
-      syncTimerRef.current = window.setTimeout(() => {
-        setPendingQueue([]);
-        setSyncedCount((prev) => prev + itemsToSync);
-        setSyncStatus('synced');
-      }, 750);
-    } else if (nextMode === 'offline' && pendingQueue.length > 0) {
-      setSyncStatus('queued');
-    } else if (nextMode === 'cloud' && pendingQueue.length === 0 && syncedCount > 0) {
-      setSyncStatus('synced');
+    if (nextManualOffline) {
+      setRuntimeError(null);
+      const pending = queueEvents.filter(
+        (e) => e.status === 'pending' || e.status === 'failed',
+      ).length;
+      if (pending > 0) {
+        setSyncMessage(
+          `Offline Mode active — ${pending} pending event(s) retained in LocalStorage.`,
+        );
+      }
+    } else if (getBrowserOnlineStatus()) {
+      setRuntimeError(null);
+      void runReconciliation();
     } else {
-      setSyncStatus('idle');
+      setRuntimeError(
+        'Cannot activate Cloud Mode while browser network is offline; Local Browser Edge Engine remains active.',
+      );
     }
   };
 
   const handleSelectSample = (sample: SampleInputItem) => {
     setSelectedSampleId(sample.id);
     setInputValue(sample.prompt);
+    setInputType(
+      sample.modality === 'voice'
+        ? 'voice'
+        : sample.modality === 'vision'
+          ? 'vision'
+          : 'text',
+    );
   };
 
   const handleInputChange = (value: string) => {
@@ -93,73 +203,226 @@ export function LiveEdgeSimulator() {
     setSelectedSampleId(matchingSample ? matchingSample.id : null);
   };
 
-  const handleRunSimulation = () => {
-    const trimmed = inputValue.trim();
-    if (!trimmed) return;
+  const executeLocalAndPersist = (rawPayload: string, type: EdgeInputType, notice?: string) => {
+    const telemetryObj =
+      type === 'vision' && rawPayload.trim().startsWith('{') ? rawPayload.trim() : undefined;
 
-    if (runTimerRef.current) {
-      window.clearTimeout(runTimerRef.current);
+    const result = runLocalInference({
+      inputType: type,
+      text: rawPayload,
+      telemetry: telemetryObj,
+      offline: true,
+      executionMode: 'LOCAL_EDGE',
+    });
+
+    let storedPayload: string | Record<string, unknown> = rawPayload;
+    if (type === 'vision' && rawPayload.trim().startsWith('{')) {
+      try {
+        const parsed: unknown = JSON.parse(rawPayload.trim());
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          storedPayload = parsed as Record<string, unknown>;
+        }
+      } catch {
+        storedPayload = rawPayload;
+      }
     }
 
+    const { events } = enqueueOfflineEvent({
+      type,
+      payload: storedPayload,
+      inference: result,
+    });
+
+    setQueueEvents(events);
+    setLastExecutedPayload(rawPayload);
+    setLastInference(result);
+    setRunCount((prev) => prev + 1);
+    setRuntimeError(notice ?? null);
+
+    const pendingCount = events.filter(
+      (e) => e.status === 'pending' || e.status === 'failed',
+    ).length;
+    setSyncMessage(
+      `Saved event to LocalStorage (${pendingCount} pending in sublatency_offline_queue).`,
+    );
+  };
+
+  const handleRunSimulation = async (override?: { value?: string; inputType?: EdgeInputType }) => {
+    const raw = (override?.value ?? inputValue).trim();
+    if (!raw) return;
+
+    const activeType = override?.inputType ?? inputType;
+    const currentlyOnline = getBrowserOnlineStatus();
+    if (currentlyOnline !== browserOnline) {
+      setBrowserOnline(currentlyOnline);
+      browserOnlineRef.current = currentlyOnline;
+    }
+
+    const useLocalEngine = !currentlyOnline || manualOfflineMode;
+
     setIsRunning(true);
-    const modality = inferModality(trimmed, selectedSampleId);
+    setRuntimeError(null);
 
-    const simulatedDelay = mode === 'offline' ? 120 : 320;
-    runTimerRef.current = window.setTimeout(() => {
-      setLastExecutedPayload(trimmed);
-      setLastModality(modality);
-      setRunCount((prev) => prev + 1);
-
-      if (mode === 'offline') {
-        const newEvent: QueuedEvent = {
-          id: `evt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          payload: trimmed,
-          modality,
-          timestamp: formatTime(),
-        };
-        setPendingQueue((prev) => [...prev, newEvent]);
-        setSyncStatus('queued');
-      } else {
-        setSyncedCount((prev) => prev + 1);
-        setSyncStatus('synced');
+    try {
+      if (useLocalEngine) {
+        executeLocalAndPersist(raw, activeType);
+        return;
       }
 
-      setIsRunning(false);
-    }, simulatedDelay);
+      // Cloud Mode selected while browser reports online:
+      // Validate endpoint configuration and availability without inventing fake endpoints.
+      const syncEndpoint = getConfiguredSyncEndpoint();
+      const health = await checkCloudAvailability();
+
+      if (!getBrowserOnlineStatus()) {
+        setBrowserOnline(false);
+        browserOnlineRef.current = false;
+        executeLocalAndPersist(
+          raw,
+          activeType,
+          'Device went offline during request — routed gracefully to Local Browser Edge Engine and queued in LocalStorage.',
+        );
+        return;
+      }
+
+      if (!syncEndpoint) {
+        const fallbackResult = runLocalInference({
+          inputType: activeType,
+          text: raw,
+          telemetry:
+            activeType === 'vision' && raw.trim().startsWith('{') ? raw.trim() : undefined,
+          offline: false,
+          executionMode: 'LOCAL_EDGE',
+        });
+
+        setLastExecutedPayload(raw);
+        setLastInference(fallbackResult);
+        setRunCount((prev) => prev + 1);
+        setRuntimeError(
+          `${health.message} Executed via Local Browser Edge Engine fallback.`,
+        );
+        return;
+      }
+
+      const response = await fetch(syncEndpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          type: activeType,
+          payload: raw,
+          timestamp: new Date().toISOString(),
+        }),
+      });
+
+      if (!response.ok) {
+        throw new Error(`Cloud endpoint returned HTTP ${response.status}`);
+      }
+
+      const localBench = runLocalInference({
+        inputType: activeType,
+        text: raw,
+        telemetry:
+          activeType === 'vision' && raw.trim().startsWith('{') ? raw.trim() : undefined,
+        offline: false,
+        executionMode: 'CLOUD_MODE',
+      });
+
+      setLastExecutedPayload(raw);
+      setLastInference(localBench);
+      setRunCount((prev) => prev + 1);
+      setRuntimeError(null);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'Cloud request failed';
+      executeLocalAndPersist(
+        raw,
+        activeType,
+        `Cloud delivery failed (${reason}); routed to Local Browser Edge Engine and queued in LocalStorage.`,
+      );
+    } finally {
+      if (isMountedRef.current) {
+        setIsRunning(false);
+      }
+    }
   };
 
   const handleReset = () => {
-    if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
-    if (runTimerRef.current) window.clearTimeout(runTimerRef.current);
+    const cleared = clearOfflineQueue();
+    setQueueEvents(cleared);
     setIsRunning(false);
-    setMode('offline');
+    setIsSyncing(false);
+    setSyncProgress(null);
+    setSyncMessage('Offline queue cleared from LocalStorage.');
+    setRuntimeError(null);
     setSelectedSampleId(SAMPLE_INPUTS[0].id);
+    setInputType('text');
     setInputValue(SAMPLE_INPUTS[0].prompt);
-    setLastExecutedPayload(SAMPLE_INPUTS[0].prompt);
-    setLastModality(SAMPLE_INPUTS[0].modality);
+    setLastExecutedPayload('');
+    setLastInference(null);
     setRunCount(0);
-    setPendingQueue([]);
-    setSyncedCount(0);
-    setSyncStatus('idle');
   };
 
-  const modeConfig = NETWORK_MODES[mode];
+  const syncStatus = deriveSyncStatus(queueEvents, isSyncing);
+  const pendingCount = queueEvents.filter(
+    (e) => e.status === 'pending' || e.status === 'syncing' || e.status === 'failed',
+  ).length;
+  const reconciledCount = queueEvents.filter((e) => e.status === 'reconciled').length;
+  const failedCount = queueEvents.filter((e) => e.status === 'failed').length;
 
-  const jsonOutput = {
-    agent: 'sublatency',
-    network: mode,
-    execution: modeConfig.executionKey,
-    runtime: modeConfig.runtimeKey,
-    latency_ms: modeConfig.latencyMs,
-    status: modeConfig.status,
-    input: {
-      modality: lastModality,
-      payload: lastExecutedPayload,
+  const jsonOutput: Record<string, unknown> = {
+    network: {
+      browserOnline,
+      manualOfflineMode,
+      executionMode: decision.effectiveExecutionMode,
     },
+    runtime: {
+      engine:
+        decision.effectiveExecutionMode === 'LOCAL_EDGE'
+          ? 'Local Browser Edge Engine'
+          : decision.cloudEndpointConfigured
+            ? 'Cloud Mode'
+            : 'Local Browser Edge Engine (Cloud Endpoint Unconfigured)',
+      status: isRunning ? 'processing' : 'active',
+      ...(runtimeError ? { notice: runtimeError } : {}),
+    },
+    inference: lastInference
+      ? {
+          intent: lastInference.intent,
+          inputType: lastInference.inputType,
+          detectedKeywords: lastInference.detectedKeywords,
+          confidence: lastInference.confidence,
+          action: lastInference.action,
+          insight: lastInference.insight,
+          timestamp: lastInference.timestamp,
+          executionTimeMs: lastInference.executionTimeMs,
+          offline: lastInference.offline,
+        }
+      : {
+          intent: null,
+          inputType,
+          executionTimeMs: null,
+          offline: decision.effectiveExecutionMode === 'LOCAL_EDGE',
+        },
     sync: {
       status: syncStatus,
-      pending_events: pendingQueue.length,
-      synced_events: syncedCount,
+      pendingEvents: pendingCount,
+      reconciledEvents: reconciledCount,
+      failedEvents: failedCount,
+      cloudConfigured: decision.cloudEndpointConfigured,
+      ...(syncProgress ? { progress: syncProgress } : {}),
+      message: syncMessage,
+      ...(queueEvents.length > 0
+        ? {
+            events: queueEvents.slice(-5).map((ev) => ({
+              id: ev.id,
+              type: ev.type,
+              status: ev.status,
+              retryCount: ev.retryCount,
+              createdAt: ev.createdAt,
+            })),
+          }
+        : {}),
     },
   };
 
@@ -172,49 +435,66 @@ export function LiveEdgeSimulator() {
         <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4">
           <div className="max-w-2xl">
             <p className="font-mono text-xs text-[#71717A] tracking-tight mb-2">
-              INTERACTIVE SIMULATION · ILLUSTRATIVE METRICS
+              REAL-TIME EDGE RUNTIME · LOCAL BROWSER ENGINE
             </p>
             <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#0A0A0A]">
               Live Edge Simulator
             </h2>
             <p className="mt-2.5 text-sm sm:text-base text-[#52525B] leading-relaxed">
-              Experience how an AI agent can continue operating when cloud connectivity becomes
-              unreliable. Toggle network states, run multimodal prompts, and watch offline queue
-              reconciliation in real time.
+              Experience how an AI agent continues operating locally when cloud connectivity drops.
+              Disconnect your real network or enable Offline Mode to run deterministic intent
+              inference and persist events in LocalStorage.
             </p>
           </div>
         </div>
 
         <div className="bg-white border border-[#E5E7EB] rounded-2xl p-5 sm:p-7 space-y-6">
           <NetworkSelector
-            mode={mode}
+            manualOfflineMode={manualOfflineMode}
+            decision={decision}
             onSelectMode={handleSelectMode}
-            isSyncing={syncStatus === 'syncing'}
+            isSyncing={isSyncing}
+            lastLocalExecutionMs={lastInference?.executionTimeMs ?? null}
           />
+
+          {runtimeError && (
+            <div
+              role="status"
+              className="text-xs font-mono text-[#0A0A0A] bg-[#FAFAFA] border border-[#E5E7EB] rounded-lg px-3.5 py-2.5"
+            >
+              {runtimeError}
+            </div>
+          )}
 
           <div className="border-t border-[#F0F0F0] pt-6">
             <SampleInputChips
               selectedSampleId={selectedSampleId}
               inputValue={inputValue}
+              inputType={inputType}
               onSelectSample={handleSelectSample}
+              onSelectInputType={setInputType}
               onInputChange={handleInputChange}
               onRunSimulation={handleRunSimulation}
               isRunning={isRunning}
+              isLocalMode={decision.effectiveExecutionMode === 'LOCAL_EDGE'}
             />
           </div>
 
           <div className="border-t border-[#F0F0F0] pt-6 grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
             <div className="lg:col-span-6 space-y-5 flex flex-col justify-between">
               <TelemetryPanel
-                mode={mode}
+                decision={decision}
                 lastExecutionCount={runCount}
                 lastExecutedPayload={lastExecutedPayload}
+                lastInference={lastInference}
               />
               <OfflineSyncQueue
-                mode={mode}
+                decision={decision}
                 syncStatus={syncStatus}
-                pendingQueue={pendingQueue}
-                syncedCount={syncedCount}
+                syncMessage={syncMessage}
+                syncProgress={syncProgress}
+                queueEvents={queueEvents}
+                onRetrySync={() => void runReconciliation()}
                 onReset={handleReset}
               />
             </div>
