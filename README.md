@@ -5,7 +5,7 @@
 ![TypeScript](https://img.shields.io/badge/Language-TypeScript-3178C6?logo=typescript&logoColor=white)
 ![Edge AI](https://img.shields.io/badge/Focus-Edge_AI-111111)
 ![Status](https://img.shields.io/badge/Status-In_Development-2563EB)
-![License](https://img.shields.io/badge/License-TBD-lightgrey)
+![License](https://img.shields.io/badge/License-MIT-green)
 
 **AI agents should not stop working when the network disappears.**
 
