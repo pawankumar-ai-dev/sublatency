@@ -46,8 +46,13 @@ export function ApiKeyModal({ isOpen, onClose, onRequestEarlyAccess }: ApiKeyMod
     >
       <div className="w-full max-w-lg bg-white border border-[#E5E7EB] rounded-2xl p-6 sm:p-7 space-y-5">
         <div className="flex items-start justify-between gap-4">
-          <div className="flex items-center gap-2.5">
-            <SublatencyLogo size={22} />
+          <div className="space-y-2">
+            <div className="flex items-center gap-2">
+              <SublatencyLogo size={22} />
+              <span className="font-[family-name:var(--font-display)] text-base font-semibold tracking-tight text-[#0A0A0A]">
+                Sublatency
+              </span>
+            </div>
             <div>
               <h2 id="api-key-modal-title" className="text-lg font-semibold text-[#0A0A0A]">
                 Get Started with Sublatency

@@ -1,4 +1,4 @@
-import { SublatencyWordmark } from './SublatencyWordmark';
+import { SublatencyLogo } from './SublatencyLogo';
 
 interface FooterProps {
   onOpenRepositoryModal: () => void;
@@ -30,10 +30,13 @@ export function Footer({ onOpenRepositoryModal, onOpenLlmsSpecModal }: FooterPro
         <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3">
           <a
             href="#top"
-            aria-label="sublatency home"
-            className="flex items-center whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0A0A0A] rounded-sm"
+            aria-label="Sublatency home"
+            className="flex items-center gap-3 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0A0A0A] rounded-sm"
           >
-            <SublatencyWordmark height={22} />
+            <SublatencyLogo size={28} />
+            <span className="font-[family-name:var(--font-display)] text-[19px] font-semibold tracking-tight text-[#0A0A0A]">
+              Sublatency
+            </span>
           </a>
           <span aria-hidden="true" className="text-[#D4D4D8]">·</span>
           <span className="text-xs text-[#71717A]">© 2026 Sublatency</span>

@@ -6,7 +6,7 @@ interface SublatencyLogoProps {
 export function SublatencyLogo({ size, className = '' }: SublatencyLogoProps) {
   return (
     <img
-      src="/assets/sublatency-mark.png"
+      src="/assets/sublatency-mark.svg"
       alt="Sublatency logo"
       width={size}
       height={size}
