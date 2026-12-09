@@ -1,0 +1,6 @@
+{
+  "name": "Sublatency",
+  "description": "Offline-first voice and vision infrastructure for AI agents. Built for ARM and mobile edge runtimes with automatic cloud reconciliation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
