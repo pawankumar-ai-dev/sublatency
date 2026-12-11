@@ -1,5 +1,5 @@
 interface SublatencyLogoProps {
-  size: 36 | 28 | 22;
+  size: 36 | 28 | 26 | 22;
   className?: string;
 }
 

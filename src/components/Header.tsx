@@ -30,7 +30,7 @@ export function Header({ onOpenApiKeyModal, onOpenRepositoryModal }: HeaderProps
           }}
           className="flex items-center gap-3 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0A0A0A] rounded-sm"
         >
-          <SublatencyLogo size={36} />
+          <SublatencyLogo size={26} />
           <span className="font-[family-name:var(--font-display)] text-[19px] font-semibold tracking-tight text-[#0A0A0A]">
             Sublatency
           </span>
