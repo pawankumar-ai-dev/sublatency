@@ -1,0 +1,47 @@
+{
+  "name": "sublatency",
+  "version": "0.1.0",
+  "description": "Offline-first voice and vision runtime SDK for building AI agents on ARM and mobile edge devices.",
+  "main": "./dist/index.js",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "clean": "rm -rf dist",
+    "prepack": "npm run build"
+  },
+  "keywords": [
+    "sublatency",
+    "ai-agents",
+    "edge-ai",
+    "edge-computing",
+    "offline-first",
+    "offline-ai",
+    "voice-ai",
+    "vision-ai",
+    "computer-vision",
+    "speech-processing",
+    "arm",
+    "mobile-edge",
+    "runtime-sdk",
+    "sync-queue"
+  ],
+  "author": "Pawan Kumar <pawankumar@sublatency.ai>",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pawankumar-ai-dev/sublatency.git",
+    "directory": "packages/sdk"
+  }
+} 
